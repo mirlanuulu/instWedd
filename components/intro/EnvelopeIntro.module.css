@@ -16,18 +16,19 @@
 }
 
 .trigger {
-  /* Третье ограничение держит конверт в кадре на низких и альбомных экранах. */
-  --env-w: min(86vw, 22rem, 70svh);
-  --env-h: calc(var(--env-w) / 1.5);
+  /*
+   * Пропорции фото 768×1376. Ширина ограничена и высотой экрана: при открытии
+   * конверт опускается, а поднятый клапан (63% высоты) встаёт над ним — всё должно влезть.
+   */
+  --env-w: min(76vw, 22rem, calc((100svh - 5rem) * 0.34));
+  --env-h: calc(var(--env-w) * 1376 / 768);
 
   display: grid;
   justify-items: center;
-  row-gap: calc(var(--env-h) * 0.24);
-  /* Клапан и письмо уходят вверх, поэтому конверт стоит ниже центра. */
-  margin-top: calc(var(--env-h) * 0.3);
-  border-radius: var(--radius-sm);
+  row-gap: 1.5rem;
   cursor: pointer;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .envelope {
@@ -35,55 +36,61 @@
   display: block;
   width: var(--env-w);
   height: var(--env-h);
-  perspective: 900px;
+  perspective: 1400px;
 }
 
-.shadow,
-.back,
-.flap,
-.flapShadow,
-.letter,
+/* Тень конверта на столе: отдельный статичный слой (filter на конверте перерисовывался бы каждый кадр) */
+.shadow {
+  position: absolute;
+  inset: 3% 5% 1%;
+  z-index: 0;
+  display: block;
+  box-shadow: 0 1.25rem 2.5rem color-mix(in oklab, var(--color-ink) 28%, transparent);
+}
+
+.inside,
 .pocket,
-.pocketBottom {
+.letter,
+.flap,
+.seal {
   position: absolute;
   display: block;
 }
 
-.shadow {
-  right: 3%;
-  bottom: -11%;
-  left: 3%;
-  z-index: 0;
-  height: 22%;
-  background: radial-gradient(
-    closest-side,
-    color-mix(in oklab, var(--color-ink) 22%, transparent),
-    transparent
-  );
+.inside,
+.pocket {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
-/* Внутренняя сторона конверта: видна, когда клапан поднят. */
-.back {
-  inset: 0;
+.inside {
   z-index: 1;
-  background-color: var(--color-envelope-lining);
+}
+
+/* Письмо внутри: верх прячется под клапаном, низ — в кармане */
+.letter {
+  inset: 6% 7% 30%;
+  z-index: 3;
+  background-color: var(--color-paper);
+}
+
+.pocket {
+  z-index: 4;
 }
 
 /*
- * Клапан вращается вокруг верхнего края. preserve-3d нужен его двум сторонам,
- * поэтому clip-path стоит на сторонах, а не на самом клапане: clip-path
- * на родителе схлопнул бы 3D.
+ * Клапан вращается вокруг верхнего края конверта. Высота — до вершины клапана
+ * на фото (864 из 1376 px). preserve-3d нужен двум сторонам клапана.
  */
-.flap,
-.flapShadow {
+.flap {
   top: 0;
   right: 0;
   left: 0;
-  height: 60%;
-}
-
-.flap {
   z-index: 6;
+  height: calc(100% * 864 / 1376);
   transform-origin: 50% 0;
   transform-style: preserve-3d;
 }
@@ -92,52 +99,78 @@
   position: absolute;
   inset: 0;
   display: block;
+  width: 100%;
+  height: 100%;
   backface-visibility: hidden;
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
-.flapFront {
-  background: linear-gradient(to bottom, var(--color-envelope-flap), var(--color-envelope));
-}
-
-/* Изнанка развёрнута на 180° вокруг своего центра, поэтому её треугольник
-   задан зеркально: после разворота он совпадает с лицевой стороной. */
+/* Изнанка заранее развёрнута: картинка зеркальная, после поворота совпадает с лицом */
 .flapBack {
-  background-color: var(--color-envelope-lining);
-  clip-path: polygon(0 100%, 100% 100%, 50% 0);
   transform: rotateX(180deg);
 }
 
-/* Тень закрытого клапана на кармане: та же форма, сдвинутая вниз. */
-.flapShadow {
-  z-index: 5;
-  background-color: var(--color-ink);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-  opacity: 0.16;
-  transform: translateY(calc(var(--env-h) * 0.014));
+/* Печать с цветами и лентами: рамка картинки seal.webp на исходном фото — 251…671 × 331…1119 */
+.seal {
+  left: calc(100% * 251 / 768);
+  top: calc(100% * 331 / 1376);
+  z-index: 7;
+  width: calc(100% * 421 / 768);
+  height: calc(100% * 789 / 1376);
+}
+
+.sealBody {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-origin: 32% 52%;
+}
+
+.sealHalf {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.crack {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  fill: none;
+  stroke: color-mix(in oklab, var(--color-ink) 70%, transparent);
+  stroke-width: 1.5px;
+}
+
+/* Пока ждём тапа, печать едва заметно «дышит» */
+@media (prefers-reduced-motion: no-preference) {
+  .trigger[data-ready='true'] .sealBody {
+    animation: breathe 2.8s ease-in-out infinite;
+  }
+}
+
+@keyframes breathe {
+  50% {
+    transform: scale(1.025);
+  }
 }
 
 /* Без зерна: письмо вырастает в несколько раз, и растянутое зерно стало бы пятнами. */
-.letter {
-  inset: 7% 5% 5%;
-  z-index: 3;
-  background-color: var(--color-paper);
-}
-
-/* Бумага письма того же цвета, что фон: без контура оно бы сливалось с ним.
-   Контур отдельным слоем, чтобы погаснуть до того, как письмо вырастет. */
 .letterEdge {
   position: absolute;
   inset: 0;
   display: block;
-  box-shadow:
-    0 0 0 1px var(--color-rule),
-    0 0.5rem 1.25rem color-mix(in oklab, var(--color-ink) 12%, transparent);
+  box-shadow: 0 0 0 1px var(--color-rule);
 }
 
 .letterInner {
   position: absolute;
-  inset: calc(var(--env-w) * 0.028);
+  inset: calc(var(--env-w) * 0.035);
   display: grid;
   place-content: center;
   justify-items: center;
@@ -147,32 +180,16 @@
 
 .letterNames {
   display: block;
-  font-size: calc(var(--env-w) * 0.1);
+  font-size: calc(var(--env-w) * 0.13);
   line-height: 1.1;
 }
 
 .letterAnd {
   display: block;
-  margin-block: calc(var(--env-w) * 0.008);
+  margin-block: calc(var(--env-w) * 0.01);
   color: var(--color-accent);
-  font-size: calc(var(--env-w) * 0.05);
+  font-size: calc(var(--env-w) * 0.06);
   line-height: 1;
-}
-
-.pocket,
-.pocketBottom {
-  inset: 0;
-  z-index: 4;
-}
-
-.pocket {
-  background-color: var(--color-envelope);
-  clip-path: polygon(0 0, 50% 54%, 100% 0, 100% 100%, 0 100%);
-}
-
-.pocketBottom {
-  background: linear-gradient(to top, var(--color-envelope-fold), var(--color-envelope));
-  clip-path: polygon(0 100%, 50% 46%, 100% 100%);
 }
 
 /* Подпись появляется после гидрации: до неё тап ничего не сделает. */
