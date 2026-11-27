@@ -1,4 +1,4 @@
-import { EnvelopeIntro } from '@/components/intro/EnvelopeIntro';
+import { DoorsIntro } from '@/components/intro/DoorsIntro';
 import { InviteMain } from '@/components/layout/InviteMain';
 import { IntroProvider } from '@/components/providers/IntroProvider';
 import { MusicProvider } from '@/components/providers/MusicProvider';
@@ -18,12 +18,12 @@ export default function InvitePage() {
   return (
     <MusicProvider>
       <IntroProvider>
-        {/* Без JavaScript конверт не открыть: приглашение показывается сразу. */}
+        {/* Без JavaScript двери не открыть: приглашение показывается сразу. */}
         <noscript>
           <style>{'[data-intro]{display:none}'}</style>
         </noscript>
 
-        <EnvelopeIntro />
+        <DoorsIntro />
         <LanguageSwitcher />
         <MusicToggle />
 

@@ -1,0 +1,83 @@
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-intro);
+  overflow: hidden;
+}
+
+/* Фон за дверями: бумага приглашения с тёплым светом в центре.
+   Когда камера входит в проём, фон растворяется и под ним уже страница. */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-paper);
+  background-image:
+    radial-gradient(ellipse 70% 55% at 50% 42%, transparent 0%, color-mix(in oklab, var(--color-envelope) 70%, transparent) 100%),
+    var(--paper-texture);
+  background-size: auto, var(--paper-texture-size);
+  transition: opacity 1.2s ease;
+}
+
+.intro[data-phase='opened'] {
+  pointer-events: none;
+}
+
+.intro[data-phase='opened'] .backdrop {
+  opacity: 0;
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.trigger {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: calc(2.5rem + env(safe-area-inset-bottom));
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.caption {
+  padding: 0.55rem 1.4rem;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-paper) 82%, transparent);
+  color: var(--color-ink);
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-style: italic;
+  letter-spacing: 0.02em;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+.trigger[data-ready='true'] .caption {
+  opacity: 1;
+  animation: pulse 2.2s ease-in-out infinite;
+}
+
+.intro[data-phase='opening'] .caption,
+.intro[data-phase='opened'] .caption {
+  opacity: 0;
+  animation: none;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger[data-ready='true'] .caption {
+    animation: none;
+  }
+}
