@@ -19,7 +19,27 @@ const C = {
   floor: 0xf6efe4,
 };
 
+/*
+ * Производительность. Сцена тяжёлая для видеокарты (лак с clearcoat, мягкие тени,
+ * MSAA, полный экран), поэтому:
+ * - шейдеры компилируются заранее и без блокировки (compileAsync), а подпись
+ *   «нажмите» появляется только после первого готового кадра (ready);
+ * - разрешение подстраивается под устройство: если кадр не успевает, плотность
+ *   пикселей снижается (см. minRatio). На мощных устройствах картинка как была;
+ * - пока «свет из зала» полностью прозрачен, он не рисуется;
+ * - карта теней до касания обновляется через кадр (бабочки двигаются медленно,
+ *   разницы не видно), во время открытия — каждый кадр;
+ * - по окончании WebGL-контекст освобождается целиком.
+ */
+const MAX_RATIO = 2;
+const SLOW_FRAME_MS = 24; // медленнее ~42 к/с — снижаем разрешение
+const TARGET_FRAME_MS = 18; // к чему стремимся, с запасом до 60 к/с
+const SAMPLE_MS = 450; // окно замера: на слабом устройстве гость не успеет нажать раньше
+const SAMPLE_MIN_FRAMES = 6;
+
 export interface DoorsScene {
+  /** Шейдеры скомпилированы, первый кадр нарисован: можно звать гостя нажать. */
+  ready: Promise<void>;
   open: () => void;
   dispose: () => void;
 }
@@ -33,11 +53,18 @@ type Geo = THREE.BufferGeometry;
 type Pt = [number, number];
 
 export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }: Callbacks): DoorsScene {
-  const R = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-  R.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const R = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+  const dpr = window.devicePixelRatio || 1;
+  let ratio = Math.min(dpr, MAX_RATIO);
+  // Нижняя граница: на телефонах (dpr 2–3) — обычная плотность 1, на обычных
+  // мониторах (dpr 1) — 0.75. Сцена пастельная и мягкая, такая разница почти не видна,
+  // а слабой встроенной графике ноутбука это даёт вдвое больше кадров.
+  const minRatio = Math.min(ratio, dpr > 1.5 ? 1 : 0.75);
+  R.setPixelRatio(ratio);
   R.toneMapping = THREE.ACESFilmicToneMapping;
   R.shadowMap.enabled = true;
   R.shadowMap.type = THREE.PCFSoftShadowMap;
+  R.shadowMap.autoUpdate = false;
   const scene = new THREE.Scene();
 
   // Мягкое окружение для отражений металла и лака
@@ -448,18 +475,39 @@ export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }
   scene.add(glow);
 
   /* ---------- камера ---------- */
-  let dist = 10;
+  /*
+   * Кадр. На телефоне в портрете двери заполняют экран, как задумано. На экранах
+   * шире дверей (короткий телефон, браузер Instagram с панелями, планшет, ноутбук,
+   * альбомная ориентация) раньше они растягивались по ширине и обрезались сверху
+   * и снизу: видна была только середина со стеклом, а подпись ложилась на ручки.
+   * Теперь обрезка по высоте не больше MAX_CROP, дальше двери целиком, по бокам фон.
+   */
+  const MAX_CROP = 0.08;
+  let dist = 10,
+    vw = 0,
+    vh = 0;
   const fit = () => {
     const w = window.innerWidth,
       h = window.innerHeight;
+    if (w === vw && h === vh) return;
+    vw = w;
+    vh = h;
     R.setSize(w, h, false);
     cam.aspect = w / h;
     const tn = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
-    dist = Math.min(H / 2 / tn, W / (tn * cam.aspect)) * 0.97 + ZF;
+    const byHeight = H / 2 / tn,
+      byWidth = W / (tn * cam.aspect);
+    dist = Math.min(byHeight, Math.max(byWidth, byHeight * (1 - MAX_CROP))) * 0.97 + ZF;
     cam.updateProjectionMatrix();
   };
   fit();
-  window.addEventListener('resize', fit);
+  // Панели браузера (особенно в Instagram) шлют resize пачкой: пересчитываем раз за кадр.
+  let fitRaf = 0;
+  const onResize = () => {
+    cancelAnimationFrame(fitRaf);
+    fitRaf = requestAnimationFrame(fit);
+  };
+  window.addEventListener('resize', onResize);
 
   /* ---------- анимация ---------- */
   const eo = (x: number) => 1 - (1 - x) ** 3,
@@ -470,11 +518,64 @@ export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }
   let t0: number | null = null;
   let revealed = false,
     done = false,
-    raf = 0;
+    disposed = false,
+    raf = 0,
+    frameNo = 0,
+    opacity = '';
 
-  const frame = () => {
+  /*
+   * Подстройка разрешения. Копим время кадров; если в среднем медленно —
+   * снижаем плотность пикселей. Цена кадра здесь почти целиком в пикселях
+   * (∝ ratio²), поэтому шаг считается из замера: за 1–3 шага, пока гость
+   * разглядывает двери. Если после снижения не стало быстрее, упираемся
+   * не в видеокарту, а в ограничение частоты (режим энергосбережения на iPhone
+   * держит 30 к/с): возвращаем прежнюю чёткость и больше не трогаем.
+   */
+  let last = 0,
+    sum = 0,
+    count = 0,
+    skip = 5,
+    tuning = true,
+    prev: { ratio: number; avg: number } | null = null;
+  const setRatio = (r: number) => {
+    ratio = r;
+    R.setPixelRatio(r);
+    R.setSize(vw, vh, false);
+    skip = 5; // пара кадров после смены буфера не показательна
+    sum = count = 0;
+  };
+  const tune = (stamp: number, tt: number) => {
+    const dt = last ? stamp - last : 0;
+    last = stamp;
+    // Ближе к концу открытия под сценой оживает страница: замер был бы нечестным.
+    if (tt > 1.8) tuning = false;
+    if (!tuning || !dt || dt > 250) return; // пауза вкладки или первый кадр
+    if (skip > 0) return void skip--;
+    sum += dt;
+    if (++count < SAMPLE_MIN_FRAMES || sum < SAMPLE_MS) return;
+    const avg = sum / count;
+    sum = count = 0;
+    if (prev && avg > prev.avg * 0.9) {
+      // Снижение не помогло: дело не в пикселях.
+      tuning = false;
+      setRatio(prev.ratio);
+      return;
+    }
+    if (avg <= SLOW_FRAME_MS || ratio <= minRatio) {
+      tuning = false;
+      return;
+    }
+    prev = { ratio, avg };
+    const k = Math.min(0.9, Math.max(0.6, Math.sqrt(TARGET_FRAME_MS / avg)));
+    setRatio(Math.max(minRatio, Math.round(ratio * k * 100) / 100));
+  };
+
+  const frame = (stamp: number) => {
+    if (disposed) return;
+    frameNo++;
     const now = clock.getElapsedTime();
     const tt = t0 === null ? -1 : now - t0;
+    tune(stamp, tt);
     const pull = bell(tt / 0.55);
     const ang = 8 * eo(clamp((tt - 0.45) / 0.7)) + 68 * eio(clamp((tt - 1.2) / 2.2));
     const camK = eio(clamp((tt - 1.1) / 2.7));
@@ -484,13 +585,18 @@ export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }
       pivot.position.z = -0.006 * pull;
     });
     const lit = clamp((tt - 0.45) / 0.5);
-    (glow.material as THREE.MeshBasicMaterial).opacity = 0.7 * lit * (1 - clamp((tt - 3.3) / 0.8));
+    const glowOp = 0.7 * lit * (1 - clamp((tt - 3.3) / 0.8));
+    (glow.material as THREE.MeshBasicMaterial).opacity = glowOp;
+    // До касания свет полностью прозрачен: не тратим на него заливку всего проёма.
+    glow.visible = glowOp > 0;
     back.intensity = 6 * lit;
     flies(now, tt);
     const zc = dist - (dist + 1.6) * camK;
     cam.position.set(Math.sin(now * 0.45) * 0.07, Math.cos(now * 0.33) * 0.05, zc);
     cam.lookAt(0, 0, Math.min(0, zc - 3));
-    canvas.style.opacity = String(1 - clamp((tt - 2.9) / 0.8));
+    const op = String(1 - clamp((tt - 2.9) / 0.8));
+    if (op !== opacity) canvas.style.opacity = opacity = op;
+    R.shadowMap.needsUpdate = t0 !== null || frameNo % 2 === 1;
     R.render(scene, cam);
 
     if (t0 !== null && !revealed && tt > T_REVEAL) {
@@ -502,17 +608,39 @@ export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }
       onDone();
       return;
     }
+    if (frameNo === 1) firstFrame();
     raf = requestAnimationFrame(frame);
   };
-  raf = requestAnimationFrame(frame);
+
+  /*
+   * Раньше шейдеры компилировались прямо в первом кадре: страница замирала на 1–3 с,
+   * причём подпись «нажмите» уже была видна, а касание не срабатывало.
+   * Теперь компиляция идёт заранее (там, где браузер умеет, — в фоне),
+   * и только после первого готового кадра двери зовут гостя.
+   */
+  let firstFrame = () => {};
+  const firstFrameDrawn = new Promise<void>((resolve) => (firstFrame = resolve));
+  const ready = R.compileAsync(scene, cam)
+    .catch(() => {})
+    .then(() => {
+      if (disposed) return;
+      raf = requestAnimationFrame(frame);
+      return firstFrameDrawn;
+    });
 
   return {
+    ready,
     open() {
       if (t0 === null) t0 = clock.getElapsedTime();
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
+      firstFrame();
       cancelAnimationFrame(raf);
-      window.removeEventListener('resize', fit);
+      cancelAnimationFrame(fitRaf);
+      window.removeEventListener('resize', onResize);
+      key.shadow.dispose();
       scene.traverse((n) => {
         const m = n as THREE.Mesh;
         m.geometry?.dispose();
@@ -525,6 +653,9 @@ export function createDoorsScene(canvas: HTMLCanvasElement, { onReveal, onDone }
       envTex.dispose();
       pm.dispose();
       R.dispose();
+      // Освободить видеопамять сразу, не дожидаясь сборщика мусора:
+      // во встроенном браузере Instagram её мало, а впереди ещё вся страница.
+      R.forceContextLoss();
     },
   };
 }
